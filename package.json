@@ -20,6 +20,7 @@
     "fsevents": "*"
   },
   "overrides": {
+    "@types/jsdom": "30.0.0",
     "@babel/core": "^7.29.7",
     "esbuild": "0.28.1",
     "webpack-dev-server": "^5.2.6",
@@ -73,5 +74,12 @@
     "ts-jest": "^29.4.6",
     "typescript": "~6.0.3",
     "zone.js": "~0.16.0"
+  },
+  "allowScripts": {
+    "@parcel/watcher@2.6.0": true,
+    "esbuild@0.28.1": true,
+    "fsevents@2.3.3": true,
+    "lmdb@3.5.9": true,
+    "msgpackr-extract@3.0.7": true
   }
 }

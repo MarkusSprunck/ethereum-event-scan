@@ -3,6 +3,9 @@ FROM nginx:stable-alpine-slim
 # Update all
 RUN apk update && apk upgrade
 
+# Install nginx >= 1.30.9-r0 to fix CVE-2023-45489
+RUN apk add --upgrade 'nginx>=1.30.9-r0'
+
 # force upgrade from edge/main because fixes are not yet in Alpine
 RUN apk add --upgrade \
     --repository=https://dl-cdn.alpinelinux.org/alpine/edge/main \
