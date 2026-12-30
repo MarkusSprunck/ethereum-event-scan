@@ -25,11 +25,13 @@
 import {
   ChangeDetectorRef,
   Component,
+  ElementRef,
   Input,
   OnChanges,
   OnInit,
   SimpleChanges,
-  ChangeDetectionStrategy
+  ChangeDetectionStrategy,
+  ViewChild
 } from '@angular/core';
 import {CommonModule} from '@angular/common';
 import {
@@ -81,8 +83,11 @@ export class SettingsComponent implements OnInit, OnChanges {
     @Input() public contract = '';
     @Input() public provider = '';
     @Input() public connected = false;
+    @ViewChild('providerInput') private providerInput?: ElementRef<HTMLInputElement>;
     panelOpenState = true;
     noOfRowsAbi = 1;
+    private abiFocused = false;
+    private abiDirty = false;
     private _lastSeenReaderAbi = '';
     private _subscriptions: Subscription[] = [];
 
@@ -309,19 +314,30 @@ export class SettingsComponent implements OnInit, OnChanges {
     }
 
     onBlurAbi() {
+        this.abiFocused = false;
         this.noOfRowsAbi = 1;
+        const shouldUpdateAbi = this.abiDirty;
+        this.abiDirty = false;
+        // Delay to allow JsonFormatterDirective to complete formatting
+        setTimeout(() => {
+            this.updateHighlightedAbi();
+            if (shouldUpdateAbi) {
+                this.updateABIValue();
+            }
+        }, 10);
+    }
+
+    onFocusAbi() {
+        this.abiFocused = true;
+        this.noOfRowsAbi = 15;
         // Delay to allow JsonFormatterDirective to complete formatting
         setTimeout(() => {
             this.updateHighlightedAbi();
         }, 10);
     }
 
-    onFocusAbi() {
-        this.noOfRowsAbi = 15;
-        // Delay to allow JsonFormatterDirective to complete formatting
-        setTimeout(() => {
-            this.updateHighlightedAbi();
-        }, 10);
+    onInputAbi() {
+        this.abiDirty = true;
     }
 
     onScrollAbi(event: Event) {
@@ -399,15 +415,6 @@ export class SettingsComponent implements OnInit, OnChanges {
                 this._subscriptions.push(subC);
             }
 
-            // Subscribe to ABI changes and update compressed ABI in URL (debounced)
-            const abiControl2 = this.form.controls['abi'];
-            if (abiControl2 && abiControl2.valueChanges && typeof abiControl2.valueChanges.pipe === 'function') {
-                const subAbiUrl = abiControl2.valueChanges.pipe(debounceTime(600), distinctUntilChanged()).subscribe((v: any) => {
-                    // call the update handler which compresses and updates URL
-                    this.updateABIValue(v);
-                });
-                this._subscriptions.push(subAbiUrl);
-            }
         }
 
         // Initialize highlighted ABI
@@ -417,13 +424,22 @@ export class SettingsComponent implements OnInit, OnChanges {
     ngOnChanges(changes: SimpleChanges): void {
         const patch: any = {};
         if (changes['provider'] && typeof changes['provider'].currentValue !== 'undefined') {
-            patch.provider = changes['provider'].currentValue || '';
+            const value = changes['provider'].currentValue || '';
+            const input = this.providerInput?.nativeElement;
+            const editingProvider = input && input.ownerDocument.activeElement === input;
+            if (!editingProvider && this.form.controls['provider'].value !== value) {
+                this.form.controls['provider'].setValue(value, {emitEvent: false});
+            }
         }
         if (changes['contract'] && typeof changes['contract'].currentValue !== 'undefined') {
             patch.contract = changes['contract'].currentValue || '';
         }
         if (changes['abi'] && typeof changes['abi'].currentValue !== 'undefined') {
-            patch.abi = changes['abi'].currentValue || '';
+            const value = changes['abi'].currentValue || '';
+            if (!this.abiFocused && this.form.controls['abi'].value !== value) {
+                this.form.controls['abi'].setValue(value, {emitEvent: false});
+                this.updateHighlightedAbi();
+            }
         }
         if (changes['startBlock'] && typeof changes['startBlock'].currentValue !== 'undefined') {
             patch.startBlock = changes['startBlock'].currentValue || '0';

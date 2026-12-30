@@ -1,7 +1,16 @@
 import {JsonFormatterDirective} from './json-formatter.directive';
 
 function makeEl(value: string) {
-    return {nativeElement: {value}} as any;
+    return {
+        nativeElement: {
+            value,
+            ownerDocument: {activeElement: null},
+            selectionStart: null,
+            selectionEnd: null,
+            selectionDirection: 'none',
+            setSelectionRange: jest.fn()
+        }
+    } as any;
 }
 
 const makeRenderer = () => ({setProperty: jest.fn()});
@@ -41,14 +50,38 @@ describe('JsonFormatterDirective (unit, direct)', () => {
         const dir: any = new JsonFormatterDirective(el, renderer as any, ng);
 
         dir.onFocus(new Event('focus'));
-        // debug output
-        console.debug('ng.setValue.calls', (ng.control.setValue as any).mock.calls.length);
-        console.debug('renderer.setProperty.calls', (renderer.setProperty as any).mock.calls.length);
 
         // ng.control.setValue should be called with pretty string
         expect(ng.control.setValue).toHaveBeenCalled();
         // renderer.setProperty should update DOM
         expect(renderer.setProperty).toHaveBeenCalled();
+    });
+
+    it('preserves the caret position when formatting JSON on focus', () => {
+        const value = '[{"type":"event","name":"Updated","inputs":[]}]';
+        const caretPosition = value.indexOf('Updated') + 3;
+        const element = {
+            value,
+            ownerDocument: {activeElement: null as any},
+            selectionStart: caretPosition,
+            selectionEnd: caretPosition,
+            selectionDirection: 'none',
+            setSelectionRange: jest.fn()
+        };
+        element.ownerDocument.activeElement = element;
+        const ng = makeNgControl(value);
+        const renderer = makeRenderer();
+        const dir: any = new JsonFormatterDirective({nativeElement: element} as any, renderer as any, ng);
+        const pretty = dir.out(value);
+
+        dir.onFocus();
+
+        const expectedPosition = pretty.indexOf('Updated') + 3;
+        expect(element.setSelectionRange).toHaveBeenCalledWith(
+            expectedPosition,
+            expectedPosition,
+            'none'
+        );
     });
 
     it('onBlur writes compact JSON back', () => {
@@ -58,8 +91,6 @@ describe('JsonFormatterDirective (unit, direct)', () => {
         const dir: any = new JsonFormatterDirective(el, renderer as any, ng);
 
         dir.onBlur(new Event('blur'));
-        console.debug('onBlur ng.setValue.calls', (ng.control.setValue as any).mock.calls.length);
-        console.debug('onBlur renderer.setProperty.calls', (renderer.setProperty as any).mock.calls.length);
         expect(ng.control.setValue).toHaveBeenCalledWith(JSON.stringify(JSON.parse('[{"a":1}]')), {emitEvent: true});
         expect(renderer.setProperty).toHaveBeenCalled();
     });
@@ -91,7 +122,7 @@ describe('JsonFormatterDirective (unit, direct)', () => {
         const renderer = makeRenderer();
         const ng = makeNgControl('[{"a":1}]');
 
-        const dir: any = new JsonFormatterDirective(el, renderer as any, ng);
+        new JsonFormatterDirective(el, renderer as any, ng);
         // advance the constructor's setTimeout
         jest.advanceTimersByTime(0);
 

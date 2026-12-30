@@ -43,7 +43,9 @@ export class JsonFormatterDirective {
     onFocus() {
         const current = this.getValue();
         const pretty = this.out(current);
-        this.setValue(pretty);
+        if (pretty !== current) {
+            this.setValue(pretty, true);
+        }
     }
 
     @HostListener('blur')
@@ -78,7 +80,13 @@ export class JsonFormatterDirective {
         return (this.el as HTMLInputElement).value;
     }
 
-    private setValue(v: string) {
+    private setValue(v: string, preserveSelection = false) {
+        const current = this.el.value;
+        const isFocused = this.el.ownerDocument?.activeElement === this.el;
+        const selectionStart = this.el.selectionStart;
+        const selectionEnd = this.el.selectionEnd;
+        const selectionDirection = this.el.selectionDirection;
+
         // update FormControl WITH emitting events so the highlight updates
         if (this.ngControl && this.ngControl.control) {
             try {
@@ -90,6 +98,75 @@ export class JsonFormatterDirective {
         if (this.el && this.renderer) {
             this.renderer.setProperty(this.el, 'value', v);
         }
+
+        if (preserveSelection && isFocused && selectionStart !== null && selectionEnd !== null) {
+            this.el.setSelectionRange(
+                this.mapPosition(current, v, selectionStart),
+                this.mapPosition(current, v, selectionEnd),
+                selectionDirection || 'none'
+            );
+        }
+    }
+
+    private mapPosition(source: string, target: string, position: number): number {
+        const significantOffset = this.significantCharacterCount(source, position);
+        if (significantOffset === 0) {
+            return 0;
+        }
+
+        let inString = false;
+        let escaped = false;
+        let significantCharacters = 0;
+        for (let i = 0; i < target.length; i++) {
+            const character = target[i];
+            if (inString) {
+                significantCharacters++;
+                if (escaped) {
+                    escaped = false;
+                } else if (character === '\\') {
+                    escaped = true;
+                } else if (character === '"') {
+                    inString = false;
+                }
+            } else if (character === '"') {
+                inString = true;
+                significantCharacters++;
+            } else if (!/\s/.test(character)) {
+                significantCharacters++;
+            }
+
+            if (significantCharacters === significantOffset) {
+                return i + 1;
+            }
+        }
+
+        return target.length;
+    }
+
+    private significantCharacterCount(value: string, end: number): number {
+        let inString = false;
+        let escaped = false;
+        let significantCharacters = 0;
+        for (let i = 0; i < end; i++) {
+            const character = value[i];
+            if (inString) {
+                significantCharacters++;
+                if (escaped) {
+                    escaped = false;
+                } else if (character === '\\') {
+                    escaped = true;
+                } else if (character === '"') {
+                    inString = false;
+                }
+            } else if (character === '"') {
+                inString = true;
+                significantCharacters++;
+            } else if (!/\s/.test(character)) {
+                significantCharacters++;
+            }
+        }
+
+        return significantCharacters;
     }
 
 }

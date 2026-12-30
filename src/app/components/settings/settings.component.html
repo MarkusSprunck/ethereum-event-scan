@@ -31,8 +31,8 @@
             </mat-form-field>
 
             <mat-form-field>
-                <label for="provider"></label><input (keyup.enter)="reloadPage()"
-                                                     [value]="provider"
+                <label for="provider"></label><input #providerInput
+                                                     (keyup.enter)="reloadPage()"
                                                      autocomplete="off"
                                                      formControlName="provider"
                                                      id="provider"
@@ -60,9 +60,10 @@
                 <label for="abi"></label>
                 <div class="json-editor-wrapper">
                     <div [innerHTML]="highlightedAbi" class="json-highlight"></div>
-                    <textarea (blur)="onBlurAbi()"
+                    <textarea #abiInput
+                              (blur)="onBlurAbi()"
                               (focus)="onFocusAbi()"
-                              (input)="updateABIValue($any($event.target).value)"
+                              (input)="onInputAbi()"
                               (scroll)="onScrollAbi($event)"
                               [cdkAutosizeMaxRows]="noOfRowsAbi"
                               appJsonFormatter autocomplete="off"

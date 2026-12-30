@@ -243,6 +243,68 @@ describe('SettingsComponent consolidated tests', () => {
             expect(parsedFromControl).toEqual(parsedOriginal);
         });
 
+        it('does not patch the provider control when its input matches the edited value', () => {
+            const providerControl = comp.form.controls['provider'];
+            providerControl.setValue('https://node2.example', {emitEvent: false});
+            const setValueSpy = jest.spyOn(providerControl, 'setValue');
+
+            comp.ngOnChanges({
+                provider: {currentValue: 'https://node2.example'}
+            } as any);
+
+            expect(setValueSpy).not.toHaveBeenCalled();
+        });
+
+        it('does not overwrite an active provider edit with a stale input value', () => {
+            const providerControl = comp.form.controls['provider'];
+            providerControl.setValue('https://node2.example', {emitEvent: false});
+            const valueChanges = jest.fn();
+            providerControl.valueChanges.subscribe(valueChanges);
+            const input = document.createElement('input');
+            input.value = 'https://node2.example';
+            document.body.appendChild(input);
+            input.focus();
+            input.setSelectionRange(12, 12);
+            (comp as any).providerInput = {nativeElement: input};
+
+            try {
+                comp.ngOnChanges({
+                    provider: {currentValue: 'https://node1.example'}
+                } as any);
+
+                expect(providerControl.value).toBe('https://node2.example');
+                expect(valueChanges).not.toHaveBeenCalled();
+                expect(input.selectionStart).toBe(12);
+
+                input.blur();
+                comp.ngOnChanges({
+                    provider: {currentValue: 'https://node1.example'}
+                } as any);
+                expect(providerControl.value).toBe('https://node1.example');
+            } finally {
+                input.remove();
+            }
+        });
+
+        it('does not overwrite an active ABI edit with a stale input value', () => {
+            const abiControl = comp.form.controls['abi'];
+            const editedAbi = '[{"type":"event","name":"Updated","inputs":[]}]';
+            abiControl.setValue(editedAbi, {emitEvent: false});
+            comp.onFocusAbi();
+
+            comp.ngOnChanges({
+                abi: {currentValue: '[{"type":"event","name":"Old","inputs":[]}]'}
+            } as any);
+
+            expect(abiControl.value).toBe(editedAbi);
+
+            comp.onBlurAbi();
+            comp.ngOnChanges({
+                abi: {currentValue: '[{"type":"event","name":"Old","inputs":[]}]'}
+            } as any);
+            expect(abiControl.value).toBe('[{"type":"event","name":"Old","inputs":[]}]');
+        });
+
         it('ngOnChanges patches only provided properties and preserves other values', () => {
             // set initial values
             comp.form.controls['provider'].setValue('initial');
@@ -571,12 +633,25 @@ describe('SettingsComponent behavior (direct instantiation)', () => {
         it('onFocusAbi and onBlurAbi resize the textarea and re-highlight', () => {
             jest.useFakeTimers();
             const spy = jest.spyOn(comp, 'updateHighlightedAbi');
+            const abiUpdateSpy = jest.spyOn(comp, 'updateABIValue').mockImplementation(() => {});
             comp.onFocusAbi();
+            comp.onInputAbi();
             expect(comp.noOfRowsAbi).toBe(15);
             comp.onBlurAbi();
             expect(comp.noOfRowsAbi).toBe(1);
             jest.advanceTimersByTime(20);
             expect(spy).toHaveBeenCalledTimes(2);
+            expect(abiUpdateSpy).toHaveBeenCalledTimes(1);
+        });
+
+        it('does not update the ABI URL for a programmatic blur without edits', () => {
+            jest.useFakeTimers();
+            const abiUpdateSpy = jest.spyOn(comp, 'updateABIValue').mockImplementation(() => {});
+
+            comp.onBlurAbi();
+            jest.advanceTimersByTime(20);
+
+            expect(abiUpdateSpy).not.toHaveBeenCalled();
         });
 
         it('highlights booleans and null values in the ABI', () => {

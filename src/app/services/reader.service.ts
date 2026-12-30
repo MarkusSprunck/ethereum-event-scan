@@ -27,8 +27,8 @@ import {Injectable} from '@angular/core';
 import {ProviderService} from './provider.service';
 import {ActivatedRoute} from '@angular/router';
 import {EthEvent, EventData} from '../models/event';
-
-const pako = require('pako');
+import * as pako from 'pako';
+import blockies from 'blockies';
 
 function escapeHtml(text: string): string {
     return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -37,7 +37,6 @@ function escapeHtml(text: string): string {
 
 // Upper bound for the encoded ABI taken from the URL (protects against oversized/compression-bomb input)
 const MAX_ABI_INPUT_LENGTH = 200_000;
-const blockies = require('blockies');
 
 
 /**
