@@ -1,4 +1,4 @@
-import {Component, HostListener, Input, OnInit, ViewChild, ChangeDetectionStrategy} from '@angular/core';
+import {ChangeDetectorRef, Component, HostListener, Input, OnDestroy, OnInit, ViewChild, ChangeDetectionStrategy} from '@angular/core';
 import {CommonModule, NgOptimizedImage} from '@angular/common';
 import {MatTableDataSource, MatTableModule} from '@angular/material/table';
 import {MatSort, MatSortModule} from '@angular/material/sort';
@@ -16,6 +16,9 @@ import {
 } from './directives/events-list-responsive.directive';
 import {HighlightSearch} from './pipes/highlight-search.pipe';
 import {MatDialog} from '@angular/material/dialog';
+
+// Minimum time between two table updates while events are loading
+const TABLE_UPDATE_INTERVAL = 500;
 
 @Component({
     selector: 'app-events-list',
@@ -38,7 +41,7 @@ import {MatDialog} from '@angular/material/dialog';
     changeDetection: ChangeDetectionStrategy.Eager,
     styleUrls: ['./events-table.component.scss']
 })
-export class EventsTableComponent implements OnInit {
+export class EventsTableComponent implements OnInit, OnDestroy {
 
     public formSearch: FormGroup;
 
@@ -56,11 +59,16 @@ export class EventsTableComponent implements OnInit {
 
     screenWidth = window.innerWidth;
 
+    private updateTimer: ReturnType<typeof setTimeout> | undefined;
+
+    private lastUpdate = -Infinity;
+
     constructor(private fb: FormBuilder,
                 public eventReader: Reader,
                 private route: ActivatedRoute,
                 private dialog: MatDialog,
-                private router: Router) {
+                private router: Router,
+                private cdr: ChangeDetectorRef) {
 
         // ensure definite assignment for strict checks
         this.formSearch = this.fb.group({searchKey: ['']});
@@ -76,32 +84,61 @@ export class EventsTableComponent implements OnInit {
 
     ngOnInit() {
 
-        this.eventReader.setUpdateCallback(() => {
-
-            const sortedEvents = Array.from(EventData.values())
-                .sort((first, second) => {
-                    return Number(second.block) - Number(first.block);
-                });
-
-            this.panelOpenState = true;
-
-            this.listData = new MatTableDataSource([...sortedEvents]);
-
-
-            this.listData.sort = this.sort;
-
-
-            this.listData.paginator = this.paginator;
-            this.listData.filter = this.searchKey;
-            this.listData.filterPredicate = (data: any, filter: string) => {
-                return this.displayedColumns.some((ele: string) => {
-                    const v = data[ele];
-                    if (v === undefined || v === null) return false;
-                    return String(v).toLowerCase().indexOf(filter) !== -1;
-                });
-            };
+        this.eventReader.setRefreshCallback(() => {
+            if (this.updateTimer !== undefined) {
+                this.updateTable(); // all jobs are finished, do not wait any longer
+            }
+            this.cdr.markForCheck();
         });
 
+        this.eventReader.setUpdateCallback(() => this.scheduleTableUpdate());
+
+    }
+
+    ngOnDestroy() {
+        clearTimeout(this.updateTimer);
+    }
+
+    /**
+     * Sorting all events is expensive, so the table is not rebuilt after every single request
+     */
+    private scheduleTableUpdate() {
+        const wait = this.lastUpdate + TABLE_UPDATE_INTERVAL - performance.now();
+        if (this.eventReader.runningJobs === 0 || wait <= 0) {
+            this.updateTable();
+        } else if (this.updateTimer === undefined) {
+            this.updateTimer = setTimeout(() => this.updateTable(), wait);
+        }
+    }
+
+    private updateTable() {
+        clearTimeout(this.updateTimer);
+        this.updateTimer = undefined;
+
+        const sortedEvents = Array.from(EventData.values())
+            .sort((first, second) => {
+                return Number(second.block) - Number(first.block);
+            });
+
+        this.panelOpenState = true;
+
+        this.listData = new MatTableDataSource([...sortedEvents]);
+
+
+        this.listData.sort = this.sort;
+
+
+        this.listData.paginator = this.paginator;
+        this.listData.filter = this.searchKey;
+        this.listData.filterPredicate = (data: any, filter: string) => {
+            return this.displayedColumns.some((ele: string) => {
+                const v = data[ele];
+                if (v === undefined || v === null) return false;
+                return String(v).toLowerCase().indexOf(filter) !== -1;
+            });
+        };
+        this.cdr.markForCheck();
+        this.lastUpdate = performance.now();
     }
 
     updateSearchValue() {

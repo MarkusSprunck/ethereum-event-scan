@@ -507,6 +507,16 @@ describe('SettingsComponent behavior (direct instantiation)', () => {
             expect(reader.setContractAddress).toHaveBeenCalledWith(ADDRESS);
         });
 
+        it('updateContractValue does not restart the scan for an unchanged address', () => {
+            comp.provider = 'http://n';
+            comp.abi = '[]';
+            comp.contract = ADDRESS;
+            comp.form.controls['contract'].setValue(` ${ADDRESS} `);
+            comp.updateContractValue();
+            expect(reader.reset).not.toHaveBeenCalled();
+            expect(reader.setStartBlock).not.toHaveBeenCalled();
+        });
+
         it('updateContractValue fetches the ABI from a verified contract when provider is set and ABI empty', () => {
             const {UtilsService} = require('../../services/utils.service');
             jest.spyOn(UtilsService, 'fetchABIFromVerifiedContract').mockImplementation((_a: any, cb: any) => cb('[{"type":"event"}]'));

@@ -253,7 +253,8 @@ export class SettingsComponent implements OnInit, OnChanges {
                         this.updateContract(candidate);
                     }
                 );
-            } else {
+            } else if (candidate.trim() !== this.contract) {
+                // an unchanged address (e.g. set by the initial form values) must not restart the scan
                 this.updateContract(candidate);
             }
         }

@@ -3,9 +3,7 @@
 import {Reader} from './reader.service';
 import {
     makeRoute,
-    mockAtobWithGzipHeader,
-    normalizeUrlSafeBase64ToBuffer,
-    restoreAtob
+    normalizeUrlSafeBase64ToBuffer
 } from '../../test-helpers';
 
 describe('Reader URL ABI decoding (integration-style)', () => {
@@ -423,11 +421,6 @@ describe('Reader URL ABI decoding (integration-style)', () => {
     it('decodes URL-safe base64 and sets the ABI correctly', () => {
         const decoded = decodeURIComponent(encodedAbiParam);
 
-        // mock atob + pako.ungzip
-        const origAtob = mockAtobWithGzipHeader();
-        const pako = require('pako');
-        jest.spyOn(pako, 'ungzip').mockReturnValue(JSON.stringify(expectedAbi));
-
         // minimal entity with web3.Contract stub so createActiveContract can instantiate
         const entity: any = {
             setProvider: jest.fn(), web3: {
@@ -450,8 +443,6 @@ describe('Reader URL ABI decoding (integration-style)', () => {
         expect(r.abi).toBeDefined();
         expect(() => JSON.parse(r.abi)).not.toThrow();
         expect(JSON.parse(r.abi)).toEqual(expectedAbi);
-
-        restoreAtob(origAtob);
     });
 
     it('encodes ABI JSON into url-safe base64 matching URL param', () => {

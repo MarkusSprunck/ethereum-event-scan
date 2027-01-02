@@ -33,11 +33,18 @@ class ReaderStub {
     setUpdateCallback(cb: any) {
         this._cb = cb;
     }
+
+    public _refresh: any;
+
+    setRefreshCallback(cb: any) {
+        this._refresh = cb;
+    }
 }
 
 const routeStub = {queryParams: of({})} as any;
 const dialogStub = {open: jest.fn()} as any;
 const routerStub = {navigate: jest.fn()} as any;
+const cdrStub = {markForCheck: jest.fn()} as any;
 
 describe('EventsTableComponent (basic)', () => {
     let comp: EventsTableComponent;
@@ -45,7 +52,65 @@ describe('EventsTableComponent (basic)', () => {
 
     beforeEach(() => {
         reader = new ReaderStub();
-        comp = new EventsTableComponent(new FormBuilder(), reader as any, routeStub, dialogStub as any, routerStub as any);
+        comp = new EventsTableComponent(new FormBuilder(), reader as any, routeStub, dialogStub as any, routerStub as any, cdrStub);
+    });
+
+    it('redraws the view on new events and on refresh', () => {
+        comp.ngOnInit();
+        cdrStub.markForCheck.mockClear();
+        reader._refresh();
+        expect(cdrStub.markForCheck).toHaveBeenCalledTimes(1);
+        reader._cb();
+        expect(cdrStub.markForCheck).toHaveBeenCalledTimes(2);
+    });
+
+    describe('table updates while loading', () => {
+        beforeEach(() => {
+            jest.useFakeTimers();
+            EventData.clear();
+            comp.ngOnInit();
+            reader.runningJobs = 3;
+            reader._cb();
+        });
+
+        afterEach(() => {
+            EventData.clear();
+            jest.useRealTimers();
+        });
+
+        const addEvent = (id: string) => {
+            EventData.set(id, new EthEvent('A', id, '0x1', '', '', '', '', '', ''));
+            reader._cb();
+        };
+
+        it('combines updates to one every 500 ms', () => {
+            const first = comp.listData;
+            addEvent('1');
+            addEvent('2');
+            expect(comp.listData).toBe(first);
+            jest.advanceTimersByTime(500);
+            expect(comp.listData.data).toHaveLength(2);
+        });
+
+        it('updates at once when the last job is finished', () => {
+            reader.runningJobs = 0;
+            addEvent('1');
+            expect(comp.listData.data).toHaveLength(1);
+        });
+
+        it('shows waiting events when the last job fails', () => {
+            addEvent('1');
+            reader.runningJobs = 0;
+            reader._refresh();
+            expect(comp.listData.data).toHaveLength(1);
+            expect(jest.getTimerCount()).toBe(0);
+        });
+
+        it('stops the timer on destroy', () => {
+            addEvent('1');
+            comp.ngOnDestroy();
+            expect(jest.getTimerCount()).toBe(0);
+        });
     });
 
     it('panelMessage returns No Events initially', () => {
@@ -173,7 +238,8 @@ describe('EventsTableComponent (basic)', () => {
             reader as any,
             routeWithoutSearchKey,
             dialogStub as any,
-            routerStub as any
+            routerStub as any,
+            cdrStub
         );
         expect(testComp.searchKey).toBe('');
     });
@@ -185,7 +251,8 @@ describe('EventsTableComponent (basic)', () => {
             reader as any,
             routeWithSearchKey,
             dialogStub as any,
-            routerStub as any
+            routerStub as any,
+            cdrStub
         );
         expect(testComp.searchKey).toBe('test-search');
     });

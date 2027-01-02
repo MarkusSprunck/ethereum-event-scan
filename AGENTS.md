@@ -65,6 +65,7 @@ The UI uses Angular Material, CDK table features, Reactive Forms, and RxJS. Othe
 - `src/app/components/events-table/pipes/highlight-search.pipe.ts` – HTML-safe search highlighting; keep it consistent with all event rendering
 - `src/app/components/modal-dialog/` – block and transaction detail dialogs
 - `src/app/services/reader.service.ts` – URL/ABI decoding, contract creation, block polling, event range reads, and event caches
+- `src/app/services/event-contract.ts` – fast replacement for web3 `getPastEvents`: raw `eth_getLogs`, log validation, and event decoding
 - `src/app/services/provider.service.ts` – web3 HTTP/WS provider setup and connection/sync status
 - `src/app/services/utils.service.ts` – URL parameters, block/timestamp formatting, ABI compression, and verified-contract ABI lookup
 - `src/app/models/event.ts` – `EthEvent` model and in-memory `EventData` map

@@ -27,6 +27,7 @@ import {Injectable} from '@angular/core';
 import {ProviderService} from './provider.service';
 import {ActivatedRoute} from '@angular/router';
 import {EthEvent, EventData} from '../models/event';
+import {EventContract} from './event-contract';
 import * as pako from 'pako';
 import blockies from 'blockies';
 
@@ -38,6 +39,12 @@ function escapeHtml(text: string): string {
 // Upper bound for the encoded ABI taken from the URL (protects against oversized/compression-bomb input)
 const MAX_ABI_INPUT_LENGTH = 200_000;
 
+// Upper bound for the decompressed ABI; decompression is aborted as soon as it is exceeded
+const MAX_ABI_OUTPUT_LENGTH = 2_000_000;
+
+class AbiTooLargeError extends Error {
+}
+
 
 /**
  * Global constants and message texts
@@ -47,9 +54,20 @@ const TIMER_FETCH_EVENTS = 2000;
 
 const TIMER_FETCH_BLOCK_NUMBER = 1000;
 
-const LIMIT_BLOCK_MIN = 1000;
+// Maximum number of blocks per request
+const LIMIT_BLOCK_MAX = 10_000;
 
-const LIMIT_BLOCK_MAX = 100000;
+// Maximum number of event requests at the same time, further requests wait in a queue
+const MAX_PARALLEL_REQUESTS = 5;
+
+// Failed block ranges are retried with a growing delay and in small batches
+const RETRY_DELAY_MIN = 2000;
+
+const RETRY_DELAY_MAX = 60000;
+
+const RETRY_BATCH_SIZE = 10;
+
+type BlockRange = [start: number, end: number];
 
 /**
  * The class Reader manages the connection and loads events. With two timers
@@ -74,12 +92,23 @@ export class Reader {
     public abiBase64Data = '';
     public runningJobs = 0;
     public callbackUpdateUI: any;
+    private callbackRefresh: () => void = () => {};
     contractInstance: any = null;
     private imageCache = new Map<string, string>();
     private timestampCache = new Map<string, string>();
     private minerCache = new Map<string, string>();
     private isLoading = false;
     private isEndBlockNumberSet = false;
+    private failedRanges: BlockRange[] = [];
+    private retryDelay = RETRY_DELAY_MIN;
+    private retryAt = 0;
+    // Incremented when the configuration changes, so results of older requests can be ignored
+    private generation = 0;
+    private activeRequests = 0;
+    // Counters of the current scan for the log
+    private scanRequests = 0;
+    private scanEvents = 0;
+    private waitingRequests: (() => void)[] = [];
     private createContractAttempts = 0;
     private readonly maxCreateContractAttempts = 10;
 
@@ -119,6 +148,11 @@ export class Reader {
                 this.skipUpdate = false
             }
 
+            if (!this.skipUpdate) {
+                this.cancelLoading();
+                this.startBlock = this.startInitial;
+            }
+
             // Ensure provider is set before creating the contract instance
             this.entity.setProvider(this.provider);
             this.createActiveContract();
@@ -132,10 +166,55 @@ export class Reader {
         this.callbackUpdateUI = callback;
     }
 
+    /**
+     * The callback is called when the view has to be redrawn without new events (there is no
+     * zone.js, so Angular does not notice finished requests)
+     */
+    setRefreshCallback(callback: () => void) {
+        this.callbackRefresh = callback;
+    }
+
+    private finishJob() {
+        this.runningJobs -= 1;
+        if (this.runningJobs === 0) {
+            this.callbackRefresh(); // triggers the lazy loading of block data
+        }
+    }
+
     reset() {
+        this.cancelLoading();
         EventData.clear();
         this.startBlock = this.startInitial;
         this.contractInstance = null;
+    }
+
+    /**
+     * Forgets running and failed requests; results which arrive later are ignored
+     */
+    private cancelLoading() {
+        this.generation++;
+        this.isLoading = false;
+        this.failedRanges = [];
+        this.retryDelay = RETRY_DELAY_MIN;
+        this.retryAt = 0;
+        // Wake up waiting requests, they stop because of the new generation
+        this.activeRequests = 0;
+        this.waitingRequests.splice(0).forEach(wakeUp => wakeUp());
+    }
+
+    /**
+     * Passes the slot of a finished request on to the next waiting one
+     */
+    private releaseRequestSlot(generation: number) {
+        if (generation !== this.generation) {
+            return; // slots have been reset by cancelLoading()
+        }
+        const next = this.waitingRequests.shift();
+        if (next) {
+            next();
+        } else {
+            this.activeRequests -= 1;
+        }
     }
 
     setStartBlock(startBlock: string) {
@@ -174,6 +253,29 @@ export class Reader {
     }
 
     /**
+     * Decompresses gzip/zlib (auto-detected) or raw deflate data and stops when the
+     * output exceeds the limit, so a compression bomb is never fully expanded.
+     */
+    private static decompress(data: Uint8Array, raw: boolean): string {
+        const inflator = new pako.Inflate({to: 'string', raw});
+        const chunks: string[] = [];
+        let length = 0;
+        inflator.onData = (chunk: unknown) => {
+            const text = chunk as string;
+            length += text.length;
+            if (length > MAX_ABI_OUTPUT_LENGTH) {
+                throw new AbiTooLargeError();
+            }
+            chunks.push(text);
+        };
+        inflator.push(data, true);
+        if (inflator.err) {
+            throw new Error(inflator.msg || 'Decompression failed');
+        }
+        return chunks.join('');
+    }
+
+    /**
      * Decodes a (URL-safe) base64 ABI that is either plain JSON, gzip, zlib or raw deflate
      * compressed. Returns an empty string if the data cannot be decoded.
      */
@@ -197,25 +299,19 @@ export class Reader {
         }
 
         const arr = Uint8Array.from(text, c => c.charCodeAt(0) & 0xff);
-        if (arr[0] === 0x1f && arr[1] === 0x8b) {
+        const isGzip = arr[0] === 0x1f && arr[1] === 0x8b;
+        for (const raw of [false, true]) {
             try {
-                return JSON.stringify(JSON.parse(pako.ungzip(arr, {to: 'string'})));
-            } catch (e) {
-                // fall through to the generic attempts
-            }
-        }
-        const isZlib = arr[0] === 0x78 && (arr[1] === 0x01 || arr[1] === 0x9c || arr[1] === 0xda);
-        const methods = isZlib
-            ? [pako.inflate, pako.ungzip, pako.inflateRaw]
-            : [pako.ungzip, pako.inflate, pako.inflateRaw];
-        for (const method of methods) {
-            try {
-                const out = method(arr, {to: 'string'});
-                if (out && out.length > 0) {
-                    return out;
+                const out = Reader.decompress(arr, raw);
+                if (out.length > 0) {
+                    return (isGzip && !raw) ? Reader.normalizeJson(out) : out;
                 }
             } catch (e) {
-                // try next method
+                if (e instanceof AbiTooLargeError) {
+                    console.error('Decompressed ABI exceeds the maximum allowed length');
+                    return '';
+                }
+                // try next format
             }
         }
 
@@ -224,6 +320,14 @@ export class Reader {
             return text;
         } catch (e) {
             return '';
+        }
+    }
+
+    private static normalizeJson(text: string): string {
+        try {
+            return JSON.stringify(JSON.parse(text));
+        } catch (e) {
+            return text;
         }
     }
 
@@ -267,10 +371,10 @@ export class Reader {
                         this.contractInstance = null;
                     }
                 } else {
-                    this.contractInstance = new this.entity.web3.eth.Contract(
+                    this.contractInstance = new EventContract(new this.entity.web3.eth.Contract(
                         JSON.parse(this.abi),
                         this.contract
-                    );
+                    ));
                     // reset attempts on success
                     this.createContractAttempts = 0;
                 }
@@ -287,7 +391,7 @@ export class Reader {
         if (this.contract.length > 0 && this.abi.length > 0) {
             // `abi` is typed as string in this class, drop redundant typeof check
             if (this.entity && this.entity.web3 && this.entity.web3.eth) {
-                this.contractInstance = new this.entity.web3.eth.Contract(JSON.parse(this.abi), this.contract);
+                this.contractInstance = new EventContract(new this.entity.web3.eth.Contract(JSON.parse(this.abi), this.contract));
             } else {
                 console.warn('Web3 provider not initialized; cannot create contract instance in setContractAddress.');
                 this.contractInstance = null;
@@ -316,44 +420,88 @@ export class Reader {
 
         this.isEndBlockNumberSet = (this.endBlock.toUpperCase() !== 'LATEST');
 
-        if (this.contractInstance === null ||                   // Just in the case there is a valid contract
-            (+(this.startBlock) > this.getCurrentBlockNumber()) || // Wait till start block has been reached
-            this.isLoading                                        // No second start of readEventsRange(...)
-        ) {
+        // Just in the case there is a valid contract and no other load is running
+        if (this.contractInstance === null || this.isLoading) {
             return;
         }
 
-        this.isLoading = true;
+        const retries = (Date.now() >= this.retryAt) ? this.failedRanges.splice(0, RETRY_BATCH_SIZE) : [];
+        const ranges = [...retries];
 
         const start = parseInt(this.startBlock, 10);
-        if (this.isEndBlockNumberSet) {
-            const end = parseInt(this.endBlock, 10);
-            this.readEventsRange(start, end, this);
-            this.skipUpdate = true;
-        } else {
-            const end = this.getCurrentBlockNumber();
-            this.readEventsRange(start, end, this);
+        const currentBlock = this.getCurrentBlockNumber();
+        const end = this.isEndBlockNumberSet ? parseInt(this.endBlock, 10) : currentBlock;
+        const isRangeValid = start <= end;
+        if (isRangeValid && !(start > currentBlock)) { // Wait till start block has been reached
+            ranges.push([start, end]);
+            // Failed parts are kept in failedRanges, so the start can always move on
             this.startBlock = '' + (end + 1);
         }
 
-        this.isLoading = false;
+        if (ranges.length > 0) {
+            void this.loadRanges(ranges, retries);
+        } else if (this.isEndBlockNumberSet && !isRangeValid && this.failedRanges.length === 0) {
+            this.skipUpdate = true; // nothing (left) to load
+        }
     }
 
+    /**
+     * Loads all ranges and blocks further loads until every request has finished
+     */
+    private async loadRanges(ranges: BlockRange[], retries: BlockRange[]) {
+        const generation = this.generation;
+        const failedBefore = this.failedRanges.length;
+        this.isLoading = true;
+        this.scanRequests = 0;
+        this.scanEvents = 0;
+        const startTime = performance.now();
+
+        await Promise.all(ranges.map(([start, end]) => this.readEventsRange(start, end, this)));
+
+        if (generation !== this.generation) {
+            return; // cancelled, a newer load may be running
+        }
+        this.isLoading = false;
+
+        console.debug('Scan ' + ranges.map(([start, end]) => '[' + start + '..' + end + ']').join(' ')
+            + ' finished: ' + this.scanRequests + ' requests, ' + this.scanEvents + ' events, '
+            + this.failedRanges.length + ' ranges to retry, '
+            + ((performance.now() - startTime) / 1000).toFixed(1) + ' s');
+
+        if (this.failedRanges.length === 0) {
+            this.retryDelay = RETRY_DELAY_MIN;
+            if (this.isEndBlockNumberSet) {
+                this.skipUpdate = true;
+            }
+        } else if (retries.length > 0 || failedBefore === 0) {
+            // back off while all retries keep failing, start over after progress
+            const isStillFailing = retries.length > 0 && retries.every(
+                ([start]) => this.failedRanges.some(([failedStart]) => failedStart === start));
+            this.retryDelay = isStillFailing ? Math.min(this.retryDelay * 2, RETRY_DELAY_MAX) : RETRY_DELAY_MIN;
+            this.retryAt = Date.now() + this.retryDelay;
+        }
+    }
+
+    /**
+     * Block data is loaded lazily, but not before all event jobs are finished
+     */
     public getCachedTimestamp(blockNumber: string) {
         if (this.timestampCache.has(blockNumber)) {
             return this.timestampCache.get(blockNumber);
-        } else {
+        } else if (this.runningJobs === 0) {
             this.timestampCache.set(blockNumber, 'load...');
             if (this.entity && this.entity.web3 && this.entity.web3.eth) {
                 this.entity.web3.eth.getBlock(blockNumber, false)
                     .then((block: any) => {
                         this.timestampCache.set(blockNumber, UtilsService.convertTimestamp(block.timestamp));
                         this.minerCache.set(blockNumber, UtilsService.truncate(block.miner, 12));
-                        console.debug('lazy load block data -> ', blockNumber, this.timestampCache.get(blockNumber))
+                        console.debug('lazy load block data -> ', blockNumber, this.timestampCache.get(blockNumber));
+                        this.callbackRefresh();
                     }).catch((err: any) => {
                     console.error('Error loading block data for timestamp cache:', err);
                     this.timestampCache.set(blockNumber, 'n.a.');
                     this.minerCache.set(blockNumber, 'n.a.');
+                    this.callbackRefresh();
                 });
             } else {
                 console.warn('Web3 not available for getCachedTimestamp');
@@ -366,35 +514,82 @@ export class Reader {
     public getCachedMiner(blockNumber: string) {
         if (this.minerCache.has(blockNumber)) {
             return this.minerCache.get(blockNumber);
-        } else {
+        } else if (this.runningJobs === 0) {
             this.minerCache.set(blockNumber, 'load...');
             this.getCachedTimestamp(blockNumber);
         }
         return '';
     }
 
-    readEventsRange(start: number, end: number, that: this) {
+    /**
+     * Reads the events of a block range. The promise never rejects: ranges which could
+     * not be loaded are added to failedRanges.
+     */
+    async readEventsRange(start: number, end: number, that: this): Promise<void> {
 
         if (that.isBlockLimitExceeded(start, end)) {
-            const middle = Math.round((start + end) / 2);
-            console.debug('Block limit exceeded [' + start + '..' + end + '] ->  [' + start + '..' + middle + '] ' + 'and [' + (middle + 1) + '..' + end + ']');
-            this.readEventsRange(start, middle, that);
-            this.readEventsRange(middle + 1, end, that);
-            return
+            const requests: Promise<void>[] = [];
+            for (let from = start; from <= end; from += LIMIT_BLOCK_MAX) {
+                requests.push(this.readEventsRange(from, Math.min(from + LIMIT_BLOCK_MAX - 1, end), that));
+            }
+            console.debug('Block limit exceeded [' + start + '..' + end + '] -> ' + requests.length + ' requests');
+            await Promise.all(requests);
+            return;
         }
+
+        const generation = this.generation;
 
         // Start new job
         this.runningJobs += 1;
-        console.debug('Start job [' + start + '..' + end + '] => #' + this.runningJobs);
 
-        // Some web3 definitions may not expose a Promise-typed overload; coerce to any to allow .then/.catch usage
-        (this.contractInstance.getPastEvents as any)('allEvents', {
-            fromBlock: start,
-            toBlock: end
-        }).then((eventsList: any) => {
+        if (this.activeRequests < MAX_PARALLEL_REQUESTS) {
+            this.activeRequests += 1;
+        } else {
+            await new Promise<void>(resolve => this.waitingRequests.push(resolve));
+            if (generation !== this.generation) {
+                this.finishJob();
+                return;
+            }
+        }
 
-            // Finish job
-            this.runningJobs -= 1;
+        this.scanRequests += 1;
+        let eventsList: any;
+        try {
+            eventsList = await this.contractInstance.getPastEvents('allEvents', {
+                fromBlock: start,
+                toBlock: end
+            });
+            this.finishJob();
+            this.releaseRequestSlot(generation);
+        } catch (error: any) {
+            this.finishJob();
+            this.releaseRequestSlot(generation);
+            if (generation !== this.generation) {
+                return;
+            }
+            console.error('Error in allEvents: ' + error);
+            if (error?.message === 'Returned error: query returned more than 10000 results'
+                && (end > start)
+            ) {
+                // floor makes both halves smaller than the range, down to single blocks
+                const middle = Math.floor((start + end) / 2);
+                console.debug('Event limit exceeded [' + start + '..' + end + '] ->  [' + start + '..' + middle + '] ' + 'and [' + (middle + 1) + '..' + end + ']');
+                await Promise.all([
+                    this.readEventsRange(start, middle, that),
+                    this.readEventsRange(middle + 1, end, that)
+                ]);
+            } else {
+                this.failedRanges.push([start, end]);
+            }
+            return;
+        }
+
+        if (generation !== this.generation) {
+            return; // contract, provider or range has changed in the meantime
+        }
+
+        try {
+            this.scanEvents += eventsList.length;
 
             // Everything is ok so far, so proceed to parse event list
             console.debug('Load [' + start + '..' + end + '] -> number of imported events is ' + eventsList.length);
@@ -446,26 +641,13 @@ export class Reader {
                 }
             }
             that.callbackUpdateUI();
-        }).catch((errors: Error) => {
-
-            // Finish job
-            this.runningJobs -= 1;
-
-            // Log unexpected errors to console.error so tests watching for errors pick them up
-            console.error('Error in allEvents: ' + errors)
-            if (errors.message === 'Returned error: query returned more than 10000 results'
-                && (end > start)
-                && ((end - start) > LIMIT_BLOCK_MIN)
-            ) {
-                const middle = Math.round((start + end) / 2);
-                console.debug('Event limit exceeded [' + start + '..' + end + '] ->  [' + start + '..' + middle + '] ' + 'and [' + (middle + 1) + '..' + end + ']');
-                this.readEventsRange(start, middle, that);
-                this.readEventsRange(middle + 1, end, that);
-            }
-        });
+        } catch (error) {
+            // Loading was successful, so a retry would not help
+            console.error('Error while processing events: ' + error);
+        }
     }
 
     private isBlockLimitExceeded(start: number, end: number) {
-        return (end > start) && ((end - start) > LIMIT_BLOCK_MAX);
+        return (end - start + 1) > LIMIT_BLOCK_MAX;
     }
 }
